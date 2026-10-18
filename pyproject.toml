@@ -1,0 +1,5 @@
+[project]
+name = "layer-importance-reliability"
+version = "0.2.0"
+description = "Gate-and-Verify Layer Tuning: assessing the reliability of layer importance estimates for selective fine-tuning"
+requires-python = ">=3.10"
