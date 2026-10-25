@@ -6,3 +6,4 @@ scipy
 numpy
 matplotlib
 pytest
+# optional, for --energy on the server: nvidia-ml-py

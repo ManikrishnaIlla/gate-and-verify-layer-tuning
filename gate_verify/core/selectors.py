@@ -45,6 +45,24 @@ class MiddleK(LayerSelector):
         return frozenset(range(start, start + k))
 
 
+class LastK(LayerSelector):
+    """The k deepest layers (positional; ignores the ranking): layers 16-23 of 24 at k=8."""
+
+    name = "last_k"
+
+    def select(self, ranking, k, num_layers):
+        return frozenset(range(num_layers - k, num_layers))
+
+
+class FirstK(LayerSelector):
+    """The k shallowest layers (positional; ignores the ranking): layers 0-7 of 24 at k=8."""
+
+    name = "first_k"
+
+    def select(self, ranking, k, num_layers):
+        return frozenset(range(k))
+
+
 class RandomK(LayerSelector):
     name = "random_k"
 
@@ -55,7 +73,7 @@ class RandomK(LayerSelector):
         return frozenset(random.Random(self._seed).sample(range(num_layers), k))
 
 
-_REGISTRY: Dict[str, Type[LayerSelector]] = {c.name: c for c in (TopK, BottomK, MiddleK, RandomK)}
+_REGISTRY: Dict[str, Type[LayerSelector]] = {c.name: c for c in (TopK, BottomK, MiddleK, LastK, FirstK, RandomK)}
 
 
 def build_selector(name: str, seed: int = 0) -> LayerSelector:

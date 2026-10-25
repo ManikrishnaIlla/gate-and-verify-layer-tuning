@@ -17,7 +17,7 @@ from typing import Dict, FrozenSet, Mapping, Optional, Sequence
 
 from .actions import Action, ProbePlan, Services
 from .auditor import DriftAuditor
-from .config import GVConfig, Schedule
+from .config import GVConfig, Schedule, reached
 from .events import EventLog
 from .policy import Policy
 from .gate import StabilityGate
@@ -50,7 +50,8 @@ class GateVerifyController(Policy):
         self.reopens = 0
         self._probe_index = 0
         self._pending_plan: Optional[ProbePlan] = None
-
+        self._ref_topk: Optional[FrozenSet[int]] = None # Top-k when verify opened; the audit's reference
+        
     # ------------------------------------------------------------- properties
     @property
     def wants_observations(self) -> bool:
@@ -84,6 +85,16 @@ class GateVerifyController(Policy):
         return Action.cont()
 
     def _decide_warmup(self, step: int, frac: float) -> Action:
+        if self.tracker.n_obs == 0:
+            # No valid gradient observation yet: the "Top-k" would just be layers
+            # 0..k-1 by tie-break. Do not feed that to the gate. The deadline still
+            # applies, so the run always reaches a decision.
+            forced = reached(frac, self.cfg.gate_deadline_frac)
+            self.log.add(step, frac, self.state.value, "gate", topk=[], overlap=None, streak=0,
+                         open=forced, forced=forced, n_obs=0)
+            if not forced:
+                return Action.cont()
+            return self._open_verify(step, frac, self.tracker, reason="forced")
         topk = self.tracker.topk(self.cfg.k)
         r = self.gate.observe(topk, frac)
         self.log.add(step, frac, self.state.value, "gate", topk=sorted(topk), overlap=r.overlap,
@@ -102,6 +113,7 @@ class GateVerifyController(Policy):
         if tracker.n_obs > 0:
             for c in self.cfg.controls:
                 cands[c] = build_selector(c, self.cfg.seed).select(ranking, k, n)
+        self._ref_topk = cands.get("top_k")
         plan = self.verifier.make_plan(cands, self._probe_index)
         self._probe_index += 1
         self._pending_plan = plan
@@ -121,7 +133,7 @@ class GateVerifyController(Policy):
             self.committed = d.layers
             self.commit_step = step
             self.state = State.COMMITTED
-            self.auditor.arm(d.layers)
+            self.auditor.arm(d.layers, self._ref_topk)
             self.log.add(step, frac, self.state.value, "commit", chosen=d.chosen, layers=sorted(d.layers),
                          reason=d.reason, losses=dict(d.losses))
             return Action.set_trainable(d.layers, note=f"commit {d.chosen}")

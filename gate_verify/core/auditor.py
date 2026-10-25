@@ -35,8 +35,11 @@ class DriftAuditor:
         self._committed: FrozenSet[int] = frozenset()
         self._violations = 0
 
-    def arm(self, committed: FrozenSet[int]) -> None:
-        self._committed = frozenset(committed)
+    def arm(self, committed: FrozenSet[int], reference: Optional[FrozenSet[int]] = None) -> None:
+        # What the audit watches is whether the RANKING has moved, so compare the current Top-k with the
+        # Top-k at commit time (`reference`). When the chosen set is not the Top-k (e.g. middle-k won the
+        # verify), comparing against the chosen set would raise a false alarm. Default: the committed set.
+        self._reference = frozenset(committed if reference is None else reference)
         self._violations = 0
         self.tracker.reset()
 
@@ -45,7 +48,7 @@ class DriftAuditor:
         if self.tracker.n_obs < self.cfg.audit_min_obs:
             return AuditReading(None, 0, False, None)
         topk = self.tracker.topk(self.cfg.k)
-        ov = set_overlap(self._committed, topk)
+        ov = set_overlap(self._reference, topk)
         if ov < self.cfg.audit_min_overlap:
             self._violations += 1
         else:

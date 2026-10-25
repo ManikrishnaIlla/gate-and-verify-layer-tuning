@@ -15,3 +15,13 @@ poc/results/
 .pytest_cache/
 *.csv
 *.pdf
+
+
+venv/
+tree.txt
+repo.txt
+code_review.zip
+CODE_VERSION.txt
+wandb/
+results*/
+!figures/result_figs/*.pdf

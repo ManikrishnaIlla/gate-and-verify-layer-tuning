@@ -19,6 +19,13 @@ def mcc(preds, labels) -> float:
     den = math.sqrt((tp + fp) * (tp + fn) * (tn + fp) * (tn + fn))
     return 0.0 if den == 0 else (tp * tn - fp * fn) / den
 
+def f1_binary(preds, labels) -> float:
+    """F1 of the positive class (label 1). GLUE reports it for MRPC next to accuracy."""
+    tp = sum(1 for p, y in zip(preds, labels) if p == 1 and y == 1)
+    fp = sum(1 for p, y in zip(preds, labels) if p == 1 and y == 0)
+    fn = sum(1 for p, y in zip(preds, labels) if p == 0 and y == 1)
+    return 0.0 if (2 * tp + fp + fn) == 0 else 2 * tp / (2 * tp + fp + fn)
+
 
 @torch.no_grad()
 def evaluate(model, loader, device, metric: str = "accuracy", use_amp: bool = True) -> Dict[str, float]:
@@ -35,5 +42,6 @@ def evaluate(model, loader, device, metric: str = "accuracy", use_amp: bool = Tr
         preds += logits.argmax(-1).tolist()
         labels += y.tolist()
     model.train(was_training)
-    score = mcc(preds, labels) if metric == "mcc" else sum(int(p == y) for p, y in zip(preds, labels)) / max(1, n)
-    return {"metric": score, "loss": loss_sum / max(1, n), "n": n}
+    acc = sum(int(p == y) for p, y in zip(preds, labels)) / max(1, n)
+    score = mcc(preds, labels) if metric == "mcc" else acc
+    return {"metric": score, "accuracy": acc, "f1": f1_binary(preds, labels), "loss": loss_sum / max(1, n), "n": n}

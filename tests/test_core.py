@@ -230,3 +230,157 @@ def test_early_drift_still_reopens():
     good, bad = norms_peak(range(16, 24)), norms_peak(range(0, 8))
     c, _ = run_controller(GVConfig(), 2000, good, lambda p: {"full_ft": 0.5, "top_k": 0.5, "middle_k": 0.6}, [good] * 3 + [bad] * 40)
     assert c.reopens == 1
+
+
+def test_fraction_rounding_regression():
+    """48/321 = 0.1495 must count as reaching 15%; the previous decision (32/321) must not."""
+    from gate_verify.core.config import reached
+    assert reached(48 / 321, 0.15)
+    assert not reached(32 / 321, 0.15)
+    assert reached(80 / 321, 0.25) and not reached(64 / 321, 0.25)
+    g = StabilityGate(0.875, 2, 2, 0.30)
+    g.observe(frozenset(range(8)), 0.05)
+    g.observe(frozenset(range(8, 16)), 0.10)
+    r = g.observe(frozenset(range(16, 24)), 96 / 321)     # 0.2991, deadline decision
+    assert r.open and r.forced
+
+def test_gate_ignores_decisions_without_observations():
+    """No valid observation yet: the gate must not see a fake Top-8 (layers 0-7)."""
+    cfg = GVConfig()
+    sched = Schedule.build(1000, cfg)
+    c = GateVerifyController(cfg, sched)
+    svc = FakeServices([None])
+    # first two decisions with no observation: nothing happens, gate not fed
+    for step in (sched.decide_every, 2 * sched.decide_every):
+        assert c.on_decision(step, svc).kind == ActionKind.CONTINUE
+    assert c.gate._n == 0
+    # then valid observations arrive and the gate starts counting from there
+    c.on_observation(3 * sched.decide_every, norms_peak(range(16, 24)))
+    c.on_decision(3 * sched.decide_every, svc)
+    assert c.gate._n == 1
+    gates = [e for e in c.log.as_dicts() if e["kind"] == "gate"]
+    assert gates[0]["n_obs"] == 0 and gates[0]["topk"] == []
+    assert gates[-1]["topk"] == list(range(16, 24))
+
+
+def test_auditor_reference_is_commit_time_topk_not_chosen_set():
+    cfg = GVConfig(audit_halflife_intervals=0.5)
+    middle, top = frozenset(range(8, 16)), frozenset(range(16, 24))
+    steady = norms_peak(top)
+    a = DriftAuditor(cfg)
+    a.arm(middle, reference=top)
+    assert not any(a.observe(steady).triggered for _ in range(10))     # middle chosen, ranking unchanged
+    old = DriftAuditor(cfg)
+    old.arm(middle)                                                    # default = committed set (old behaviour)
+    assert any(old.observe(steady).triggered for _ in range(10))
+    a2 = DriftAuditor(cfg)
+    a2.arm(middle, reference=top)
+    for _ in range(3):
+        a2.observe(steady)
+    shifted = norms_peak(range(0, 8))
+    assert any(a2.observe(shifted).triggered for _ in range(6))        # ranking really moved
+
+
+def test_controller_middle_commit_no_false_drift():
+    steady = norms_peak(range(16, 24))
+    c, _ = run_controller(GVConfig(), 1000, steady,
+                          lambda p: {"full_ft": 0.5, "top_k": 0.6, "middle_k": 0.51}, [steady])
+    commits = [e for e in c.log.as_dicts() if e["kind"] == "commit"]
+    assert commits and commits[0]["chosen"] == "middle_k"
+    assert c.reopens == 0 and c.state == State.COMMITTED
+
+def test_positional_selectors():
+    rank = list(range(23, -1, -1))
+    assert build_selector("last_k").select(rank, 8, 24) == frozenset(range(16, 24))
+    assert build_selector("first_k").select(rank, 8, 24) == frozenset(range(0, 8))
+    assert build_selector("last_k").select(list(range(24)), 8, 24) == frozenset(range(16, 24))   # ignores ranking
+
+
+def test_fixed_time_variants_commit_at_nominal_fraction():
+    from gate_verify.baselines.policies import build_policy
+    cfg = GVConfig()
+    sched = Schedule.build(321, cfg)                       # decide_every 16: decisions at 16, 32, 48 (=0.1495) ...
+    svc = FakeServices([None])
+    graded = [float(i + 1) for i in range(24)]             # deeper layer = more gradient, so ranking = 23..0
+    cases = [("fixed_time_last_k_15", frozenset(range(16, 24))), ("fixed_time_first_k_15", frozenset(range(8))),
+             ("fixed_time_middle_k_15", frozenset(range(8, 16))), ("fixed_time_top_k_15", frozenset(range(16, 24))),
+             ("fixed_time_bottom_k_15", frozenset(range(8)))]
+    for method, expected in cases:
+        p = build_policy(method, cfg, sched)
+        assert p.name == method
+        commits = []
+        for step in range(1, 322):
+            if p.wants_observations and step % sched.observe_every == 0:
+                p.on_observation(step, graded)
+            if step % sched.decide_every == 0:
+                a = p.on_decision(step, svc)
+                if a.kind == ActionKind.SET_TRAINABLE:
+                    commits.append((step, a.layers))
+                    break
+        assert commits == [(48, expected)], method
+
+
+def test_summarize_uses_sample_std(tmp_path, capsys):
+    import json
+    from gate_verify.experiments.summarize import main
+    for seed, v in ((1, 0.80), (2, 0.84), (3, 0.88)):
+        d = tmp_path / "bert-large" / "mrpc" / "full_ft" / f"seed{seed}"
+        d.mkdir(parents=True)
+        (d / "result.json").write_text(json.dumps({
+            "dataset": "mrpc", "method": "full_ft", "final_metric": v, "final_f1": v + 0.05,
+            "wall_seconds": 10.0, "partial_step_fraction": 0.0, "events": []}))
+    main(str(tmp_path))
+    out = capsys.readouterr().out
+    assert "0.8400±0.0400" in out          # sample std of (0.80, 0.84, 0.88) is 0.04; population std would be 0.0327
+    assert "0.8900" in out                 # mean F1
+
+
+    # ---------------------------------------------------------------- energy / provenance
+def test_physical_gpu_index_maps_cuda_visible_devices():
+    from gate_verify.training.energy import physical_gpu_index
+    assert physical_gpu_index(0, "8,9") == 8 and physical_gpu_index(1, "8,9") == 9
+    assert physical_gpu_index(3, "") == 3 and physical_gpu_index(0, "GPU-abc") == "GPU-abc"
+
+
+def test_energy_sampler_integrates_power():
+    import time
+    from gate_verify.training.energy import EnergySampler
+    s = EnergySampler(lambda: 100.0, lambda: 2, interval_s=0.02)
+    s.start()
+    time.sleep(0.4)
+    r = s.stop()
+    assert r["available"] and r["samples"] >= 5
+    assert r["mean_power_w"] == pytest.approx(100.0, rel=1e-6)
+    assert 20.0 < r["gpu_energy_j"] < 45.0              # 100 W for about 0.4 s
+    assert r["other_processes_max"] == 2
+
+
+def test_energy_sampler_disabled_without_reader():
+    from gate_verify.training.energy import EnergySampler
+    s = EnergySampler()
+    s.start()
+    r = s.stop()
+    assert r["available"] is False and r["reason"]
+
+
+def test_provenance_collect_outside_git(tmp_path):
+    from gate_verify.experiments.provenance import collect
+    info = collect({"dataset": "mrpc"}, repo_dir=tmp_path)
+    assert info["dataset"] == "mrpc" and "python" in info and "torch" in info["packages"]
+    assert info["code"]["commit"] in ("unknown",) or len(info["code"]["commit"]) >= 7
+
+def test_provenance_reads_code_version_file(tmp_path):
+    from gate_verify.experiments.provenance import collect
+    (tmp_path / "CODE_VERSION.txt").write_text("m3-freeze abc1234\n")
+    assert collect(repo_dir=tmp_path)["code"]["commit"] == "m3-freeze abc1234"
+
+
+def test_committed_layers_helper():
+    from gate_verify.experiments.run import committed_layers
+    assert committed_layers([{"kind": "gate"}, {"kind": "commit", "layers": [3, 1, 2]}]) == [1, 2, 3]
+    assert committed_layers([{"kind": "fixed_layers", "layers": [5, 4]}]) == [4, 5]
+    assert committed_layers([{"kind": "gate"}, {"kind": "fallback"}]) is None
+
+def test_glue_source_is_the_hub_id_used_on_the_server():
+    from gate_verify.experiments.data import DATASETS
+    assert all(s["path"] == "nyu-mll/glue" for s in DATASETS.values())

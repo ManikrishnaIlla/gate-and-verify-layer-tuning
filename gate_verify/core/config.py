@@ -12,7 +12,16 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, fields, replace
 from typing import Any, Dict, Tuple
 
+# Decision points are step // decide_every, so their fraction of training falls
+# just under the nominal value (e.g. 48/321 = 0.1495 for "15%"). Compare with
+# this tolerance so "at 15%" means the decision point nearest 15%, not the next
+# one. Decisions are 0.05 apart, so 0.005 can never pull in an earlier one.
+FRAC_EPS = 0.005
 
+
+def reached(frac: float, nominal: float) -> bool:
+    """True once `frac` of training has reached `nominal`, within rounding."""
+    return frac + FRAC_EPS >= nominal
 @dataclass(frozen=True)
 class GVConfig:
     # ---- model / selection --------------------------------------------------
@@ -35,6 +44,7 @@ class GVConfig:
 
     # ---- verify -------------------------------------------------------------
     probe_steps: int = 100            # optimizer steps per probe candidate
+    probe_warm_start: bool = True     # probes start from a copy of the real Adam moments (False = cold AdamW)
     verify_tol_rel: float = 0.05      # commit only if probe loss <= (1 + tol) * full-FT probe loss
     tie_margin_rel: float = 0.01      # top_k vs middle_k closer than this (relative) is a tie
     tie_prefers: str = "top_k"        # who wins a tie: "top_k" (the ranking) or "middle_k" (the free rule)

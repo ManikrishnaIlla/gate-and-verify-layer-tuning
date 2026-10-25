@@ -1,3 +1,4 @@
+import math
 import sys
 from pathlib import Path
 
@@ -111,3 +112,89 @@ def test_baselines_run(method):
         assert out["partial_step_fraction"] == 0
     if method == "fixed_middle_k":
         assert out["partial_step_fraction"] == 1
+
+def test_f1_binary():
+    from gate_verify.training.evaluate import f1_binary
+    assert f1_binary([1, 1, 0, 0], [1, 0, 1, 0]) == pytest.approx(0.5)   # tp=1, fp=1, fn=1
+    assert f1_binary([0, 0], [0, 0]) == 0.0
+
+def test_flush_peak_uses_the_trainers_device(monkeypatch):
+    """Regression for bug 1: max_memory_allocated must be asked about the trainer's own GPU."""
+    calls = []
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda d=None: calls.append(("max", d)) or 5 * 2**20)
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda d=None: calls.append(("reset", d)))
+    t = object.__new__(Trainer)                      # skip the heavy constructor
+    t.device = torch.device("cuda", 3)
+    t.peak_mem_by_phase = {}
+    t._flush_peak("probes")
+    assert t.peak_mem_by_phase == {"probes": 5.0}
+    assert calls == [("max", t.device), ("reset", t.device)]
+
+
+def test_result_has_memory_fields_on_cpu():
+    m, t = make("full_ft")
+    out = t.fit()
+    assert out["peak_mem_mb"] == 0.0 and out["peak_mem_by_phase_mb"] == {} and out["static_mem_mb"] == 0.0
+
+def test_commit_frees_optimizer_state_of_frozen_layers():
+    from gate_verify.core import Action
+    m, t = make("full_ft")
+    t._loss(next(iter(t.train_loader))).backward()
+    t.opt.step()
+    t.opt.zero_grad(set_to_none=True)
+    n_all = len(t.opt.state)
+    t._apply(Action.set_trainable(frozenset({0, 1})), step=1)
+    assert 0 < len(t.opt.state) < n_all
+    assert all(p.requires_grad for p in t.opt.state)
+
+
+def test_probe_optimizer_warm_starts_from_real_state():
+    m, t = make("gate_verify")
+    t._loss(next(iter(t.train_loader))).backward()
+    t.opt.step()
+    t.opt.zero_grad(set_to_none=True)
+    set_trainable(m, frozenset({0}))
+    opt = t._probe_optimizer(1e-3)
+    p = next(p for p in opt.param_groups[0]["params"] if p in t.opt.state)
+    assert torch.equal(opt.state[p]["exp_avg"], t.opt.state[p]["exp_avg"])
+    opt.state[p]["exp_avg"].add_(1.0)                       # it is a copy: must not touch the real optimizer
+    assert not torch.equal(opt.state[p]["exp_avg"], t.opt.state[p]["exp_avg"])
+
+
+def test_probe_optimizer_cold_when_disabled():
+    m, t = make("gate_verify", probe_warm_start=False)
+    t._loss(next(iter(t.train_loader))).backward()
+    t.opt.step()
+    t.opt.zero_grad(set_to_none=True)
+    assert len(t._probe_optimizer(1e-3).state) == 0
+
+def test_fit_records_curve_and_grad_norms():
+    m, t = make("gate_verify")
+    out = t.fit()
+    assert len(out["grad_norm_trace"]) == out["total_steps"]
+    assert all(g is None or g >= 0.0 for g in out["grad_norm_trace"])
+    curve = out["curve"]
+    assert len(curve) >= 2 and curve[-1]["step"] == out["total_steps"]
+    assert all(math.isfinite(c["train_loss"]) and math.isfinite(c["dev_loss"]) for c in curve)
+    assert {c["mode"] for c in curve} <= {"full", "partial"}
+    assert 0.0 <= out["logging_seconds"] <= out["wall_seconds"]
+    assert out["train_seconds_ex_logging"] <= out["wall_seconds"]
+
+
+def test_clip_and_norm_returns_preclip_norm_and_clips():
+    m, t = make("full_ft")
+    for p in m.parameters():
+        p.grad = torch.ones_like(p)
+    n = sum(p.numel() for p in m.parameters())
+    assert t._clip_and_norm() == pytest.approx(n ** 0.5, rel=1e-4)       # no clipping configured
+    assert all(torch.equal(p.grad, torch.ones_like(p)) for p in m.parameters())
+    t.tcfg.clip_norm = 1.0
+    assert t._clip_and_norm() == pytest.approx(n ** 0.5, rel=1e-4)       # still reports the PRE-clip norm
+    total = torch.sqrt(sum((p.grad ** 2).sum() for p in m.parameters()))
+    assert float(total) == pytest.approx(1.0, rel=1e-3)                  # but the gradients were clipped
+
+
+def test_result_is_json_serialisable():
+    import json
+    m, t = make("gate_verify")
+    json.dumps(t.fit())    

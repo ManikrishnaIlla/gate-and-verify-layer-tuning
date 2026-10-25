@@ -6,9 +6,9 @@ from __future__ import annotations
 from typing import Tuple
 
 DATASETS = {
-    "sst2": dict(path="glue", name="sst2", fields=("sentence",), metric="accuracy"),
-    "mrpc": dict(path="glue", name="mrpc", fields=("sentence1", "sentence2"), metric="accuracy"),
-    "cola": dict(path="glue", name="cola", fields=("sentence",), metric="mcc"),
+    "sst2": dict(path="nyu-mll/glue", name="sst2", fields=("sentence",), metric="accuracy"),
+    "mrpc": dict(path="nyu-mll/glue", name="mrpc", fields=("sentence1", "sentence2"), metric="accuracy"),
+    "cola": dict(path="nyu-mll/glue", name="cola", fields=("sentence",), metric="mcc"),
 }
 MODELS = {
     "bert-large": dict(hf="bert-large-uncased", layers=24),

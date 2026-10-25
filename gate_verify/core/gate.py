@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import FrozenSet, Optional
+from .config import reached
 
 
 def set_overlap(a: FrozenSet[int], b: FrozenSet[int]) -> float:
@@ -50,5 +51,5 @@ class StabilityGate:
             self._streak = 0
         self._prev = topk
         stable = self._n >= self.min_decisions and self._streak >= self.stable_checks
-        forced = (not stable) and frac >= self.deadline_frac
+        forced = (not stable) and reached(frac, self.deadline_frac)
         return GateReading(overlap, self._streak, stable or forced, forced)
